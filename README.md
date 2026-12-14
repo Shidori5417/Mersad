@@ -196,3 +196,7 @@ MIRSAD_DB=~/mirsad.db .venv/bin/python -m mirsad.mcp_server
 2. استيراد أرشيف محادثات ChatGPT (conversations.json) وClaude وتحويله لحلقات.
 3. استخراج تلقائي اختياري بالـLLM لمن يريده — كطبقة فوق الكتابة اليدوية، لا بديلًا عنها.
 4. بحث دلالي بالتضمينات بجانب البحث النصي والرسمي الحالي.
+
+## المساهمون / Contributors
+
+- **Moutia Bouguerra** — HTTP token protection and owner-only purge (PR #9), Mirsad's first external contribution. شكرًا!
