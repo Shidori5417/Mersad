@@ -51,6 +51,13 @@ VIEWER_HTML = r"""<!DOCTYPE html>
   .fact .pred{color:var(--blue)}
   .who{color:var(--dim);font-size:11.5px}
   .hint{position:fixed;bottom:12px;inset-inline-start:14px;color:var(--dim);font-size:12px;z-index:3}
+  #workspaceBtn,#workspaceBox button{background:#182b42;color:var(--blue);border:1px solid #416383;
+    border-radius:8px;padding:7px 12px;cursor:pointer}
+  #workspaceBox{background:var(--bg);color:var(--ink);border:1px solid #416383;border-radius:15px;
+    width:min(520px,94vw);padding:24px;max-height:80vh;overflow:auto}
+  #workspaceBox::backdrop{background:#050914bf}
+  #workspaceBox article{padding:12px 0;border-top:1px solid #28405b;overflow-wrap:anywhere}
+  #workspaceBox h2{color:var(--gold);margin-top:0}
 </style>
 </head>
 <body>
@@ -70,7 +77,12 @@ VIEWER_HTML = r"""<!DOCTYPE html>
     <span>الحقائق <b id="st-facts">–</b></span>
     <span>تعارضات <b id="st-conf">–</b></span>
   </div>
+  <button id="workspaceBtn" type="button">Hafıza</button>
 </header>
+<dialog id="workspaceBox" lang="tr" dir="ltr">
+  <form method="dialog"><button style="float:right">Kapat</button></form>
+  <h2>Proje hafızası</h2><section id="workspaceBody"></section>
+</dialog>
 <canvas id="map"></canvas>
 <aside id="panel" class="hidden" dir="rtl"></aside>
 <div class="hint">اسحب للتنقل · قرّب بإصبعين أو بعجلة الفأرة · اضغط أي عقدة لتقرأ قصتها</div>
@@ -83,6 +95,26 @@ const cv = document.getElementById('map'), ctx = cv.getContext('2d');
 // Bearer header on every data fetch.
 const TOKEN = new URLSearchParams(location.search).get('token');
 const AUTH = TOKEN ? {headers:{'Authorization':'Bearer '+TOKEN}} : undefined;
+document.getElementById('workspaceBtn').onclick = async () => {
+  const body = document.getElementById('workspaceBody');
+  body.textContent = 'Yükleniyor…';
+  document.getElementById('workspaceBox').showModal();
+  const line = (tag, text) => {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    body.appendChild(el);
+  };
+  try {
+    const response = await fetch('/workspace', AUTH);
+    if (!response.ok) throw Error();
+    const {project,role,agent,stats,conflicts} = await response.json();
+    body.replaceChildren();
+    line('h3', [project,role,agent].filter(Boolean).join(' · '));
+    line('p', stats.facts_current+' güncel bilgi · '+stats.decisions+' karar · '+stats.episodes+' kayıt');
+    line('h3', 'Açık çelişkiler ('+conflicts.length+')');
+    for (const c of conflicts) line('article', '#'+c.id+' · '+c.subject+' / '+c.predicate+' — '+c.detail);
+  } catch { body.textContent = 'Proje bilgileri alınamadı.'; }
+};
 let W=0,H=0,DPR=1;
 function fit(){ DPR=Math.min(window.devicePixelRatio||1,2); W=window.innerWidth; H=window.innerHeight-58;
   cv.width=W*DPR; cv.height=H*DPR; cv.style.width=W+'px'; cv.style.height=H+'px'; }

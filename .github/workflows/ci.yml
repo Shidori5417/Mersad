@@ -13,11 +13,13 @@ jobs:
       - name: Set up the project venv (same as the README quickstart)
         run: |
           python -m venv .venv
-          .venv/bin/pip install "mcp[cli]<2"
+          .venv/bin/pip install -r requirements.txt
       - name: Lint (ruff, default ruleset)
         run: |
           .venv/bin/pip install ruff
-          .venv/bin/ruff check mirsad/ demo.py test_graph.py test_mcp.py test_hardening.py test_recall_like.py test_recall_echo.py test_annotations.py test_core_fixes.py
+          .venv/bin/ruff check mirsad/ demo.py test_*.py
+      - run: .venv/bin/python test_auth_purge.py
+      - run: .venv/bin/python test_workspace.py
       - run: .venv/bin/python demo.py
       - run: .venv/bin/python test_graph.py
       - run: .venv/bin/python test_mcp.py

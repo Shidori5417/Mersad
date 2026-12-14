@@ -1,7 +1,7 @@
 """MIRSAD MCP server — the bridge every assistant connects to.
 
 Run (HTTP, for Claude custom connectors / ChatGPT plugins):
-    MIRSAD_DB=~/mirsad.db python -m mirsad.mcp_server
+    MIRSAD_TRANSPORT=streamable-http MIRSAD_DB=~/mirsad.db python -m mirsad.mcp_server
 Run (stdio, for local MCP clients):
     MIRSAD_TRANSPORT=stdio MIRSAD_DB=~/mirsad.db python -m mirsad.mcp_server
 
@@ -29,8 +29,15 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 
 from .core import Mirsad
 from .viewer import VIEWER_HTML
+from .workspace import database
 
 DB_PATH = os.environ.get("MIRSAD_DB", os.path.expanduser("~/mirsad.db"))
+PROJECT = os.getenv("MIRSAD_PROJECT")
+ROLE = os.getenv("MIRSAD_ROLE", "owner")
+AGENT = os.getenv("MIRSAD_AGENT", "").strip()
+if ROLE not in {"owner", "writer", "reader"} or (ROLE == "writer" and not AGENT):
+    raise ValueError("Expected owner, reader or writer (requires MIRSAD_AGENT)")
+DB_PATH = database(DB_PATH, PROJECT)
 m = Mirsad(DB_PATH)
 # Bind loopback by default: these tools read and write the user's whole
 # memory, so listening on every interface would hand the memory to
@@ -63,7 +70,7 @@ def _token_ok(headers: dict, query_string: bytes = b"") -> bool:
     if not presented and query_string:
         presented = parse_qs(
             query_string.decode("latin-1")).get("token", [""])[0]
-    return bool(presented) and hmac.compare_digest(presented, _TOKEN)
+    return bool(presented) and hmac.compare_digest(presented.encode(), _TOKEN.encode())
 
 
 class BearerTokenMiddleware:
@@ -114,7 +121,14 @@ _WRITE_IDEMPOTENT = ToolAnnotations(readOnlyHint=False,
                                     idempotentHint=True, openWorldHint=False)
 
 
-@mcp.tool(annotations=_WRITE_REPLACE)
+def _write_tool(annotations, *, owner_only=False):
+    # Avoid registering disallowed tools, including for direct tools/call.
+    if ROLE == "reader" or (owner_only and ROLE != "owner"):
+        return lambda fn: fn
+    return mcp.tool(annotations=annotations)
+
+
+@_write_tool(_WRITE_REPLACE)
 def remember_fact(
     subject: Annotated[str, Field(description=(
         "The entity the fact is about, e.g. a person, project, file or "
@@ -132,6 +146,7 @@ def remember_fact(
     source_ref: Annotated[str, Field(description=(
         "Optional provenance pointer: a URL, file path, message id or "
         "citation the fact came from. Empty string means none."))] = "",
+    confidence: Annotated[float, Field(ge=0, le=1)] = 1.0,
 ) -> dict:
     """Store one durable fact (subject, predicate, value) in shared memory.
 
@@ -147,7 +162,7 @@ def remember_fact(
     conflict_opened, pending}: check `pending`/`conflict_opened` to
     learn whether your value is current or awaiting the owner's ruling.
     """
-    return m.remember_fact(subject, predicate, value, source_agent=agent,
+    return m.remember_fact(subject, predicate, value, source_agent=AGENT or agent, confidence=confidence,
                            source_ref=source_ref or None)
 
 
@@ -199,6 +214,7 @@ def subject_brief(
     subject: Annotated[str, Field(description=(
         "Entity name; aliases and spelling variants resolve to the "
         "canonical entity."))],
+    compact: bool = False,
 ) -> dict:
     """Read everything known about one subject in a single call.
 
@@ -210,12 +226,18 @@ def subject_brief(
     that is not one known entity, use recall. Read-only and idempotent.
     Returns {subject, type, found, current_facts, pending_candidates,
     open_conflicts, decisions, timeline}; found is false (with empty
-    lists) when the subject is unknown.
+    lists) when the subject is unknown. Compact mode replaces the timeline
+    with a count and each decision with its id, title and status.
     """
-    return m.subject_brief(subject)
+    brief = m.subject_brief(subject)
+    if compact:
+        brief["timeline_count"] = len(brief.pop("timeline"))
+        brief["decisions"] = [{k: d[k] for k in ("id", "title", "status")}
+                              for d in brief["decisions"]]
+    return brief
 
 
-@mcp.tool(annotations=_WRITE_NEW)
+@_write_tool(_WRITE_NEW)
 def record_decision(
     title: Annotated[str, Field(description=(
         "Short name of the decision itself, e.g. 'Use Redis for the API "
@@ -257,7 +279,7 @@ def record_decision(
     attached with record_outcome. Returns {decision_id: int} — keep the
     id to attach outcomes or to supersede this decision later.
     """
-    did = m.record_decision(title, made_by=agent, description=description,
+    did = m.record_decision(title, made_by=AGENT or agent, description=description,
                             reasons=reasons, evidence=evidence,
                             alternatives_rejected=alternatives_rejected,
                             effects=effects, entities=entities,
@@ -265,7 +287,7 @@ def record_decision(
     return {"decision_id": did}
 
 
-@mcp.tool(annotations=_WRITE_IDEMPOTENT)
+@_write_tool(_WRITE_IDEMPOTENT, owner_only=True)
 def add_alias(
     entity: Annotated[str, Field(description=(
         "The canonical entity name the alias should resolve to. Created "
@@ -286,7 +308,7 @@ def add_alias(
     return {"ok": True, "entity": entity, "alias": alias}
 
 
-@mcp.tool(annotations=_WRITE_NEW)
+@_write_tool(_WRITE_NEW)
 def record_outcome(
     decision_id: Annotated[int, Field(description=(
         "Id of the existing decision, as returned by record_decision or "
@@ -308,7 +330,7 @@ def record_outcome(
     exist. Returns {ok: true}. Example: record_outcome(7, "shipped on
     time, zero regressions") closes the loop on decision 7.
     """
-    m.record_outcome(decision_id, outcome, recorded_by=agent)
+    m.record_outcome(decision_id, outcome, recorded_by=AGENT or agent)
     return {"ok": True}
 
 
@@ -336,11 +358,16 @@ def recall(
     query: Annotated[str, Field(description=(
         "Free-text search terms, e.g. a name, topic or phrase. Keyword "
         "matching: distinctive words work better than full sentences."))],
+    limit: Annotated[int, Field(ge=1, le=100)] = 10,
+    compact: bool = True,
+    subject: str | None = None,
+    semantic: bool = False,
 ) -> dict:
     """Search all of memory for a topic: facts, decisions and episodes.
 
-    Keyword full-text search plus structural matching (entity aliases,
-    predicates, values) — it is not semantic/embedding search, so use
+    Set subject for a strict facts-only lookup. Compact mode omits duplicate
+    index entries. Semantic mode ranks current facts using a local model.
+    For default keyword matching, use
     the words the memory was likely written with. Use it when you do
     not know the exact subject or predicate; when you do, current_fact
     or subject_brief are precise. Pending challenger values are never
@@ -353,7 +380,7 @@ def recall(
     empty and no error is raised. Example: recall("exam deadline")
     returns facts and decisions whose text mentions the exam deadline.
     """
-    return m.recall(query)
+    return m.recall(query, limit, compact=compact, subject=subject, semantic=semantic)
 
 
 @mcp.tool(annotations=_READ_ONLY)
@@ -373,7 +400,7 @@ def open_conflicts() -> dict:
     return {"conflicts": m.open_conflicts()}
 
 
-@mcp.tool(annotations=_WRITE_REPLACE)
+@_write_tool(_WRITE_REPLACE, owner_only=True)
 def resolve_conflict(
     conflict_id: Annotated[int, Field(description=(
         "Id of the open conflict, as listed by open_conflicts."))],
@@ -440,6 +467,14 @@ async def logo_svg(request: Request) -> Response:
     return Response(path.read_text(encoding="utf-8"), media_type="image/svg+xml")
 
 
+@mcp.custom_route("/workspace", methods=["GET"])
+async def workspace(request: Request) -> JSONResponse:
+    return JSONResponse({"project": PROJECT or "Default", "role": ROLE,
+                         "agent": AGENT, "stats": m.stats(),
+                         "conflicts": m.open_conflicts()},
+                        headers={"Cache-Control": "no-store"})
+
+
 @mcp.custom_route("/graph", methods=["GET"])
 async def graph_json(request: Request) -> JSONResponse:
     """The memory as nodes + edges, for the viewer (polled live).
@@ -477,7 +512,9 @@ def main(transport: str | None = None) -> None:
         # (MCP endpoint, viewer, /graph) identically.
         import uvicorn
 
-        _warn_if_exposed(_HOST)
+        if _HOST not in _LOOPBACK and not _TOKEN:
+            _warn_if_exposed(_HOST)
+            raise ValueError("MIRSAD_TOKEN required outside loopback")
         app = (mcp.streamable_http_app()
                if transport == "streamable-http" else mcp.sse_app())
         uvicorn.run(BearerTokenMiddleware(app), host=_HOST,

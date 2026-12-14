@@ -30,17 +30,20 @@ async def main() -> int:
     env = dict(os.environ, MIRSAD_DB=db, MIRSAD_PORT=str(PORT),
                MIRSAD_TRANSPORT="streamable-http")
     proc = subprocess.Popen(
-        [os.path.join(HERE, ".venv", "bin", "python"), "-m", "mirsad.mcp_server"],
+        [sys.executable, "-m", "mirsad.mcp_server"],
         cwd=HERE, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
         # wait for the server to accept connections
         import urllib.request
+        import urllib.error
         for _ in range(60):
             try:
                 urllib.request.urlopen(f"http://127.0.0.1:{PORT}/mcp", timeout=1)
                 break
-            except Exception:
+            except urllib.error.HTTPError:
+                break
+            except OSError:
                 if proc.poll() is not None:
                     print("FAIL  server process died during startup")
                     return 1
@@ -87,6 +90,10 @@ async def main() -> int:
                 if not ok:
                     return 1
 
+                r = await s.call_tool("recall", {"query": "cache_backend", "subject": "Project"})
+                assert rj(r)["facts"][0]["object"] == "Redis" and not rj(r)["text_hits"]
+                r = await s.call_tool("subject_brief", {"subject": "Project", "compact": True})
+                assert rj(r)["timeline_count"] == 1 and "timeline" not in rj(r)
                 r = await s.call_tool("why", {"topic": "Redis"})
                 chain = rj(r)["decisions"]
                 ok = len(chain) == 1 and chain[0]["reasons"] == ["Cut response latency"]

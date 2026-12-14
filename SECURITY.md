@@ -33,8 +33,7 @@ client that launched it. If you serve it over HTTP
 (`MIRSAD_TRANSPORT=streamable-http`), the default bind is loopback
 (`127.0.0.1`). Before HTTP leaves loopback (LAN, tunnel, public host),
 set a bearer token — every route (MCP endpoint, viewer, `/graph`) then
-requires it, and the server warns at startup if it binds a non-loopback
-address without one:
+requires it, and the server refuses to start on a non-loopback address without one:
 
 ```bash
 MIRSAD_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))') \
@@ -50,7 +49,10 @@ A secret URL alone is not authentication: hostnames are enumerable
 and chats. The token is compared in constant time and can be rotated
 by restarting with a new value. For per-agent identity, OAuth remains
 the roadmap item; the token authenticates the deployment, not the
-agent name a client claims.
+agent name a client claims. This fork can pin an identity with MIRSAD_AGENT.
+Use separate processes, ports and tokens for separate roles. File access
+or control of server environment variables bypasses these MCP restrictions.
+Backup archives are encrypted, the working SQLite file is plaintext.
 
 ## Deleting data (owner only)
 

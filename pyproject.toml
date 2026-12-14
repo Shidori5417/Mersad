@@ -20,7 +20,10 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development :: Libraries",
 ]
-dependencies = ["mcp[cli]<2"]
+dependencies = ["mcp[cli]<2", "cryptography>=43"]
+
+[project.optional-dependencies]
+semantic = ["model2vec>=0.5,<1"]
 
 [project.urls]
 Homepage = "https://github.com/amkkoussay/Mersad"

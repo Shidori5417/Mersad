@@ -1,5 +1,8 @@
 __pycache__/
 .venv/
 *.db
+*.db-*
+*.projects/
+*.mirsad-backup
 .env
 *.muse-github-snapshot-sync.json

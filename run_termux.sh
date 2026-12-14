@@ -7,6 +7,5 @@ if [ ! -d .venv ]; then
     .venv/bin/pip install -r requirements.txt
 fi
 export MIRSAD_DB="${MIRSAD_DB:-$HOME/mirsad.db}"
-echo "MIRSAD database: $MIRSAD_DB"
-echo "Server will listen on http://127.0.0.1:8765/mcp"
+export MIRSAD_TRANSPORT="${MIRSAD_TRANSPORT:-streamable-http}"
 exec .venv/bin/python -m mirsad.mcp_server

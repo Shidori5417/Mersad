@@ -10,13 +10,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+from getpass import getpass
+from pathlib import Path
+
+from .workspace import database
 
 from .core import Mirsad
 
 
 def main() -> None:
     p = argparse.ArgumentParser(prog="mirsad")
-    p.add_argument("--db", default="mirsad.db")
+    p.add_argument("--db", default=os.getenv("MIRSAD_DB"))
+    p.add_argument("--project", default=os.getenv("MIRSAD_PROJECT"))
     sub = p.add_subparsers(dest="cmd", required=True)
 
     f = sub.add_parser("fact")
@@ -39,6 +45,12 @@ def main() -> None:
     r.add_argument("query")
 
     sub.add_parser("conflicts")
+    r.add_argument("--subject")
+    r.add_argument("--semantic", action="store_true")
+    r.add_argument("--compact", action="store_true")
+    r.add_argument("--limit", type=int, default=10)
+    for command in ("backup", "restore"):
+        sub.add_parser(command).add_argument("archive", type=Path)
     sub.add_parser("stats")
     sub.add_parser("export")
 
@@ -58,7 +70,26 @@ def main() -> None:
                     help="actually delete (default: dry-run, counts only)")
 
     args = p.parse_args()
-    m = Mirsad(args.db)
+    path = database(args.db or ("~/mirsad.db" if args.project else "mirsad.db"), args.project)
+    if args.cmd in ("backup", "restore"):
+        from .backup import backup, restore
+        from contextlib import closing
+        import sqlite3
+        try:
+            if args.cmd == "backup":
+                if not Path(path).is_file():
+                    p.error("Database does not exist")
+                password = getpass("New passphrase: ")
+                if password != getpass("Repeat passphrase: "):
+                    p.error("Passphrases do not match")
+                with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                    backup(db, args.archive, password)
+            else:
+                restore(args.archive, path, getpass("Passphrase: "))
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            p.error(str(exc))
+        return
+    m = Mirsad(path)
 
     if args.cmd == "fact":
         out = m.remember_fact(args.subject, args.predicate, args.value, source_agent=args.agent)
@@ -69,7 +100,8 @@ def main() -> None:
     elif args.cmd == "why":
         out = m.why(args.topic)
     elif args.cmd == "recall":
-        out = m.recall(args.query)
+        out = m.recall(args.query, args.limit, subject=args.subject,
+                       semantic=args.semantic, compact=args.compact)
     elif args.cmd == "conflicts":
         out = m.open_conflicts()
     elif args.cmd == "stats":

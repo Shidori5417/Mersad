@@ -155,6 +155,7 @@ class Mirsad:
     def _open_connection(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, check_same_thread=False)
         conn.row_factory = sqlite3.Row
+        conn.create_function("fold", 1, self._fold, deterministic=True)
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA busy_timeout=10000")
         # The schema declares REFERENCES throughout, but SQLite enforces
@@ -380,7 +381,13 @@ class Mirsad:
             Mirsad._AR_MARKS = re.compile(r"[\u064b-\u065f\u0670\u0640]")
         return Mirsad._AR_MARKS.sub("", (s or "").lower()).strip()
 
+    @classmethod
+    def _fold(cls, text: str) -> str:
+        # Search only. Preserve existing identity keys and literal SQL wildcards.
+        return cls._norm(text).replace("i\u0307", "i").replace("ı", "i")
+
     _STOPWORDS = {
+        "hangi", "neden", "nasıl", "için", "nedir", "ve", "bir", "mı", "mi",
         "لماذا", "ليه", "ما", "ماذا", "هو", "هي", "اخترنا", "بنينا", "تم",
         "بناء", "انشاء", "سبب", "هدف", "the", "why", "did", "we", "build",
         "built", "choose", "chose", "chosen", "what", "was", "were", "is",
@@ -933,7 +940,7 @@ class Mirsad:
                 d["outcomes"].append({"text": it["text"], "by": it["recorded_by"]})
         return d
 
-    def why(self, topic: str) -> list[dict]:
+    def why(self, topic: str, *, limit: int | None = None) -> list[dict]:
         """Answer 'why did we choose X?' — decisions matching the topic,
         ranked by how much of the question they answer: an exact-phrase
         match weighs most, then each matched topic word (in the title,
@@ -953,19 +960,19 @@ class Mirsad:
             scores[decision_id] = scores.get(decision_id, 0) + weight
             made[decision_id] = ts
 
-        phrase = self._like_pattern(topic)
+        phrase = self._like_pattern(self._fold(topic))
         if phrase is not None:
             for r in self.db.execute(
                 """SELECT DISTINCT d.id, d.made_at FROM decisions d
                    LEFT JOIN decision_items di ON di.decision_id = d.id
-                   WHERE d.title LIKE ? ESCAPE '\\'
-                      OR d.description LIKE ? ESCAPE '\\'
-                      OR di.text LIKE ? ESCAPE '\\'""",
+                   WHERE fold(d.title) LIKE ? ESCAPE '\\'
+                      OR fold(d.description) LIKE ? ESCAPE '\\'
+                      OR fold(di.text) LIKE ? ESCAPE '\\'""",
                 (phrase, phrase, phrase),
             ).fetchall():
                 add(r["id"], 3, r["made_at"])
-        for tok in self._topic_tokens(topic):
-            like = self._like_pattern(tok)
+        for tok in self._topic_tokens(topic)[:64]:
+            like = self._like_pattern(self._fold(tok))
             if like is None:
                 continue
             for r in self.db.execute(
@@ -973,10 +980,10 @@ class Mirsad:
                    LEFT JOIN decision_items di ON di.decision_id = d.id
                    LEFT JOIN decision_entities de ON de.decision_id = d.id
                    LEFT JOIN entities e ON e.id = de.entity_id
-                   WHERE d.title LIKE ? ESCAPE '\\'
-                      OR d.description LIKE ? ESCAPE '\\'
-                      OR di.text LIKE ? ESCAPE '\\'
-                      OR e.name LIKE ? ESCAPE '\\'""",
+                   WHERE fold(d.title) LIKE ? ESCAPE '\\'
+                      OR fold(d.description) LIKE ? ESCAPE '\\'
+                      OR fold(di.text) LIKE ? ESCAPE '\\'
+                      OR fold(e.name) LIKE ? ESCAPE '\\'""",
                 (like, like, like, like),
             ).fetchall():
                 add(r["id"], 1, r["made_at"])
@@ -991,7 +998,7 @@ class Mirsad:
                 ).fetchall():
                     add(r["id"], 1, r["made_at"])
         ordered = sorted(scores, key=lambda i: (-scores[i], made[i]))
-        return [self.get_decision(i) for i in ordered]
+        return [self.get_decision(i) for i in ordered[:limit]]
 
     # ---------- conflicts ----------
 
@@ -1084,22 +1091,34 @@ class Mirsad:
 
     # ---------- recall (hybrid: FTS + graph neighbours) ----------
 
-    def recall(self, query: str, limit: int = 10) -> dict:
-        toks = self._topic_tokens(query)
-        fts_q = " OR ".join(f'"{t}"' for t in toks) if toks else f'"{query[:200]}"'
+    def recall(self, query: str, limit: int = 10, *, compact: bool = False,
+               subject: str | None = None, semantic: bool = False) -> dict:
+        if not 1 <= limit <= 100:
+            raise ValueError("limit must be between 1 and 100")
+        if subject is not None or semantic:
+            return self._ranked_facts(query, limit, subject, semantic)
+
+        toks = self._topic_tokens(query)[:64]
+        fts_q = " OR ".join('"' + t.replace('"', '""') + '"'
+                            for t in (toks or [query[:200]]))
         hits = self.db.execute(
             """SELECT kind, title, body FROM search_index
-               WHERE search_index MATCH ? ORDER BY rank LIMIT ?""",
-            (fts_q, limit),
+               WHERE search_index MATCH ? AND (?=0 OR (kind='episode' AND NOT EXISTS (
+                   SELECT 1 FROM episodes ep JOIN facts f ON f.episode_id=ep.id
+                   JOIN entities e ON e.id=f.subject_id
+                   WHERE ep.fts_rowid=search_index.rowid AND
+                   ep.content=e.name || ' ' || f.predicate || ' ' || f.object_text)))
+               ORDER BY rank LIMIT ?""",
+            (fts_q, int(compact), limit),
         ).fetchall() if query.strip() else []
         canonical = self.resolve_subject(query)
         terms = list(dict.fromkeys([query, canonical, *toks]))
-        pats = [p for t in terms if (p := self._like_pattern(t))]
+        pats = [p for t in terms if (p := self._like_pattern(self._fold(t)))]
         facts = []
         if pats:
             cond = " OR ".join(
-                "(e.name LIKE ? ESCAPE '\\' OR f.object_text LIKE ? ESCAPE '\\'"
-                " OR f.predicate LIKE ? ESCAPE '\\')"
+                "(fold(e.name) LIKE ? ESCAPE '\\' OR fold(f.object_text) LIKE ? ESCAPE '\\'"
+                " OR fold(f.predicate) LIKE ? ESCAPE '\\')"
                 for _ in pats
             )
             binds: list = []
@@ -1114,7 +1133,7 @@ class Mirsad:
             "query": query[:200],
             "text_hits": [{"kind": h["kind"], "title": h["title"], "body": h["body"]} for h in hits],
             "facts": [self._fact_dict(f) for f in facts],
-            "decisions": self.why(query),
+            "decisions": self.why(query, limit=limit),
         }
         # Uncertainty is part of the answer: if the query touches an
         # open conflict — by subject, or by either of the disputed
@@ -1136,7 +1155,33 @@ class Mirsad:
             result["query_truncated"] = True
         return result
 
-    # ---------- Markdown mirror ----------
+    def _ranked_facts(self, query, limit, subject, semantic):
+        # Restrict before ranking. An unknown subject must never broaden a query.
+        name = (self.resolve_subject(subject) or subject) if subject is not None else None
+        rows = self.db.execute(
+            """SELECT f.*, e.name AS subject FROM facts f
+               JOIN entities e ON e.id=f.subject_id
+               WHERE f.pending=0 AND f.valid_to IS NULL AND (? IS NULL OR e.name=?)
+               ORDER BY f.recorded_at DESC""", (name, name)).fetchall()
+        documents = [f"{r['subject']} {r['predicate']} {r['object_text']}" for r in rows]
+        if semantic:
+            from .semantic import similarities
+            scores = similarities(query, documents)
+        else:
+            terms = {self._fold(t) for t in self._topic_tokens(query)[:64]}
+            if name:
+                terms -= {self._fold(t) for t in self._topic_tokens(name)}
+            scores = [sum(term in doc for term in terms) if terms else 1
+                      for doc in map(self._fold, documents)]
+        ranked = sorted(zip(scores, rows), key=lambda pair: -pair[0])
+        facts = [dict(self._fact_dict(row), score=float(score))
+                 for score, row in ranked if score > 0][:limit]
+        result = {"query": query[:200], "facts": facts, "text_hits": [], "decisions": []}
+        subjects = {f["subject"] for f in facts}
+        conflicts = [c for c in self.open_conflicts() if c["subject"] in subjects]
+        if conflicts:
+            result["conflicts"] = conflicts
+        return result
 
     # ---------- graph snapshot (for the live viewer) ----------
 
