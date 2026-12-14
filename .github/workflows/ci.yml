@@ -59,7 +59,7 @@ jobs:
                       await session.initialize()
                       tools = await session.list_tools()
                       names = [t.name for t in tools.tools]
-                      assert len(names) == 13, names
+                      assert len(names) == 14 and "fact_provenance" in names, names
                       print("packaged command OK:", len(names), "tools")
 
 

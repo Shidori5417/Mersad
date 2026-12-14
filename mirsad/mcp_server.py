@@ -336,6 +336,9 @@ def recall(
     query: Annotated[str, Field(description=(
         "Free-text search terms, e.g. a name, topic or phrase. Keyword "
         "matching: distinctive words work better than full sentences."))],
+    compact: Annotated[bool, Field(description=(
+        "Omit indexed copies and raw sources of facts already listed. "
+        "Use fact_provenance with a fact ID to read its source."))] = False,
 ) -> dict:
     """Search all of memory for a topic: facts, decisions and episodes.
 
@@ -353,7 +356,19 @@ def recall(
     empty and no error is raised. Example: recall("exam deadline")
     returns facts and decisions whose text mentions the exam deadline.
     """
-    return m.recall(query)
+    return m.recall(query, compact=compact)
+
+
+@mcp.tool(annotations=_READ_ONLY)
+def fact_provenance(
+    fact_id: Annotated[int, Field(description=(
+        "ID of one fact as returned by recall or current_fact."))],
+) -> dict | None:
+    """Read one fact and its source reference and raw content, if recorded.
+
+    Read-only and idempotent. Unknown facts and pending challengers return null.
+    """
+    return m.fact_provenance(fact_id)
 
 
 @mcp.tool(annotations=_READ_ONLY)

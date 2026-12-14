@@ -1084,11 +1084,24 @@ class Mirsad:
 
     # ---------- recall (hybrid: FTS + graph neighbours) ----------
 
-    def recall(self, query: str, limit: int = 10) -> dict:
+    def fact_provenance(self, fact_id: int) -> dict | None:
+        """Read a single non-pending fact and its raw source, if recorded."""
+        row = self.db.execute(
+            """SELECT f.*, e.name AS subject, ep.source_ref,
+                      ep.content AS source_content
+               FROM facts f JOIN entities e ON e.id=f.subject_id
+               LEFT JOIN episodes ep ON ep.id=f.episode_id
+               WHERE f.id=? AND f.pending=0""", (fact_id,)).fetchone()
+        if row is None:
+            return None
+        return {**self._fact_dict(row), "source_ref": row["source_ref"],
+                "source_content": row["source_content"]}
+
+    def recall(self, query: str, limit: int = 10, *, compact: bool = False) -> dict:
         toks = self._topic_tokens(query)
         fts_q = " OR ".join(f'"{t}"' for t in toks) if toks else f'"{query[:200]}"'
         hits = self.db.execute(
-            """SELECT kind, title, body FROM search_index
+            """SELECT rowid, kind, title, body FROM search_index
                WHERE search_index MATCH ? ORDER BY rank LIMIT ?""",
             (fts_q, limit),
         ).fetchall() if query.strip() else []
@@ -1106,10 +1119,22 @@ class Mirsad:
             for p in pats:
                 binds += [p, p, p]
             facts = self.db.execute(
-                f"""SELECT f.*, e.name AS subject FROM facts f JOIN entities e ON e.id=f.subject_id
+                f"""SELECT f.*, e.name AS subject, ep.fts_rowid AS episode_fts_rowid
+                   FROM facts f JOIN entities e ON e.id=f.subject_id
+                   LEFT JOIN episodes ep ON ep.id=f.episode_id
                    WHERE ({cond}) AND f.pending=0 ORDER BY f.recorded_at DESC LIMIT ?""",
                 (*binds, limit),
             ).fetchall()
+        if compact:
+            # Drop only indexed copies and raw sources of facts already in
+            # this response. Unlinked episodes and FTS-only matches stay.
+            duplicates = {
+                ("fact", f["fts_rowid"]) for f in facts
+                if f["valid_to"] is None and f["fts_rowid"] is not None
+            }
+            duplicates.update(("episode", f["episode_fts_rowid"]) for f in facts
+                              if f["episode_fts_rowid"] is not None)
+            hits = [h for h in hits if (h["kind"], h["rowid"]) not in duplicates]
         result = {
             "query": query[:200],
             "text_hits": [{"kind": h["kind"], "title": h["title"], "body": h["body"]} for h in hits],
