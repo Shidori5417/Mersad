@@ -1379,6 +1379,140 @@ class Mirsad:
                 lines.append(f"- #{c['id']} {c['subject']}/{c['predicate']}: {c['detail']}")
         return "\n".join(lines) + "\n"
 
+    # ---------- owner-only purge (never an MCP tool) ----------
+
+    def purge_matching(self, terms=(), exact_facts=(),
+                       dry_run: bool = False) -> dict:
+        """Permanently delete every record mentioning any of `terms`
+        (case/diacritic-insensitive substring over entity names/aliases,
+        fact subject/predicate/value, episodes, conflicts, decision
+        text and the search index), plus specific (subject, predicate)
+        facts in `exact_facts` — including superseded/pending history.
+
+        This is the ONE true-delete path, and it is deliberately not
+        exposed as an MCP tool: agents must never be able to delete
+        memory (a confused agent could wipe a lot). Only the owner,
+        with local access, runs it — via the CLI `purge` subcommand,
+        dry-run by default. Returns counts only, never deleted text.
+        Idempotent: re-running deletes nothing more."""
+        needles = [self._norm(t) for t in terms if t and t.strip()]
+        exact = {(self._norm(a), self._norm(b)) for a, b in exact_facts}
+        if not needles and not exact:
+            raise ValueError("purge needs at least one term or exact fact")
+
+        def hit(*texts) -> bool:
+            blob = self._norm(" ".join(t or "" for t in texts))
+            return any(n in blob for n in needles)
+
+        db = self.db
+        entities = db.execute("SELECT id, name FROM entities").fetchall()
+        aliases = db.execute(
+            "SELECT entity_id, alias FROM entity_aliases").fetchall()
+        bad_entities = {e["id"] for e in entities if hit(e["name"])}
+        bad_entities |= {a["entity_id"] for a in aliases if hit(a["alias"])}
+        name_of = {e["id"]: e["name"] for e in entities}
+
+        facts = db.execute(
+            "SELECT id, subject_id, predicate, object_text, object_id,"
+            " episode_id, fts_rowid FROM facts").fetchall()
+        bad_facts = {
+            f["id"] for f in facts
+            if f["subject_id"] in bad_entities
+            or f["object_id"] in bad_entities
+            or hit(name_of.get(f["subject_id"], ""), f["predicate"],
+                   f["object_text"])
+            or (self._norm(name_of.get(f["subject_id"], "")),
+                self._norm(f["predicate"])) in exact
+        }
+
+        decisions = db.execute(
+            "SELECT id, title, description, episode_id, fts_rowid"
+            " FROM decisions").fetchall()
+        items = db.execute(
+            "SELECT id, decision_id, text, ref FROM decision_items").fetchall()
+        bad_decisions = {d["id"] for d in decisions
+                         if hit(d["title"], d["description"])}
+        bad_items = {i["id"] for i in items
+                     if i["decision_id"] in bad_decisions
+                     or hit(i["text"], i["ref"] or "")}
+
+        episodes = db.execute(
+            "SELECT id, content, source_ref, fts_rowid FROM episodes"
+        ).fetchall()
+        bad_episodes = {e["id"] for e in episodes
+                        if hit(e["content"], e["source_ref"] or "")}
+        bad_episodes |= {f["episode_id"] for f in facts
+                         if f["id"] in bad_facts and f["episode_id"]}
+        bad_episodes |= {d["episode_id"] for d in decisions
+                         if d["id"] in bad_decisions and d["episode_id"]}
+
+        conflicts = db.execute(
+            "SELECT id, subject, predicate, old_fact_id, new_fact_id,"
+            " detail, resolution FROM conflicts").fetchall()
+        bad_conflicts = {
+            c["id"] for c in conflicts
+            if c["old_fact_id"] in bad_facts
+            or c["new_fact_id"] in bad_facts
+            or hit(c["subject"], c["predicate"], c["detail"],
+                   c["resolution"] or "")}
+
+        index_rows = db.execute(
+            "SELECT rowid, title, body FROM search_index").fetchall()
+        bad_index = {r["rowid"] for r in index_rows
+                     if hit(r["title"], r["body"])}
+        for rows, bad in ((facts, bad_facts), (decisions, bad_decisions),
+                          (episodes, bad_episodes)):
+            bad_index |= {r["fts_rowid"] for r in rows
+                          if r["id"] in bad and r["fts_rowid"]}
+
+        counts = {"entities": len(bad_entities), "facts": len(bad_facts),
+                  "decisions": len(bad_decisions),
+                  "decision_items": len(bad_items),
+                  "episodes": len(bad_episodes),
+                  "conflicts": len(bad_conflicts),
+                  "search_index": len(bad_index),
+                  "dry_run": dry_run}
+        if dry_run:
+            return counts
+
+        def delete(table, column, ids):
+            ids = sorted(ids)
+            for i in range(0, len(ids), 200):
+                chunk = ids[i:i + 200]
+                marks = ",".join("?" * len(chunk))
+                db.execute(
+                    f"DELETE FROM {table} WHERE {column} IN ({marks})",
+                    chunk)
+
+        def nullify(table, column, ids):
+            ids = sorted(ids)
+            for i in range(0, len(ids), 200):
+                chunk = ids[i:i + 200]
+                marks = ",".join("?" * len(chunk))
+                db.execute(
+                    f"UPDATE {table} SET {column}=NULL"
+                    f" WHERE {column} IN ({marks})", chunk)
+
+        delete("search_index", "rowid", bad_index)
+        delete("conflicts", "id", bad_conflicts)
+        delete("facts", "id", bad_facts)
+        delete("decision_items", "id", bad_items)
+        delete("decision_entities", "entity_id", bad_entities)
+        delete("decision_entities", "decision_id", bad_decisions)
+        # Surviving decisions must not point at deleted ones (FKs are on).
+        nullify("decisions", "supersedes_id", bad_decisions)
+        nullify("decisions", "superseded_by_id", bad_decisions)
+        delete("decisions", "id", bad_decisions)
+        delete("entity_aliases", "entity_id", bad_entities)
+        delete("entities", "id", bad_entities)
+        # Remaining records must not point at deleted episodes.
+        nullify("facts", "episode_id", bad_episodes)
+        nullify("decisions", "episode_id", bad_episodes)
+        delete("episodes", "id", bad_episodes)
+        self._bump()
+        db.commit()
+        return counts
+
     def stats(self) -> dict:
         def q(sql):
             return self.db.execute(sql).fetchone()[0]

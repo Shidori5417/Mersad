@@ -30,7 +30,39 @@ Please include, as far as you can:
 MIRSAD is local-first: the server stores its data in a single SQLite file
 and, by default, the installed `mirsad-mcp` command speaks stdio to the
 client that launched it. If you serve it over HTTP
-(`MIRSAD_TRANSPORT=streamable-http`), you are responsible for putting it
-behind your own authentication and network controls — the HTTP transport
-ships without built-in authentication, and the default bind is loopback
-(`127.0.0.1`) for that reason.
+(`MIRSAD_TRANSPORT=streamable-http`), the default bind is loopback
+(`127.0.0.1`). Before HTTP leaves loopback (LAN, tunnel, public host),
+set a bearer token — every route (MCP endpoint, viewer, `/graph`) then
+requires it, and the server warns at startup if it binds a non-loopback
+address without one:
+
+```bash
+MIRSAD_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))') \
+MIRSAD_TRANSPORT=streamable-http mirsad-mcp
+# clients send:  Authorization: Bearer <token>
+# viewer:        http://host:8765/?token=<token>  (forwarded as header;
+#                note the token lands in browser history — prefer a
+#                reverse proxy / Cloudflare Access for shared machines)
+```
+
+A secret URL alone is not authentication: hostnames are enumerable
+(DNS, certificate-transparency logs) and links leak through configs
+and chats. The token is compared in constant time and can be rotated
+by restarting with a new value. For per-agent identity, OAuth remains
+the roadmap item; the token authenticates the deployment, not the
+agent name a client claims.
+
+## Deleting data (owner only)
+
+Facts are invalidated, never deleted — by design, and there is
+deliberately **no delete/purge MCP tool**: an agent must never be able
+to wipe memory. The owner, with local shell access, can truly erase
+records (including superseded history, episodes and search rows):
+
+```bash
+python -m mirsad.cli --db ~/mirsad.db purge --term school   # dry-run counts
+python -m mirsad.cli --db ~/mirsad.db purge --term school --fact User:region --yes
+```
+
+Dry-run is the default; `--yes` is required to delete. Counts only
+are printed, never the deleted text.
