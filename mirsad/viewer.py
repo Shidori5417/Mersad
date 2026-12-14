@@ -79,8 +79,8 @@ VIEWER_HTML = r"""<!DOCTYPE html>
   </div>
   <button id="workspaceBtn" type="button">Hafıza</button>
 </header>
-<dialog id="workspaceBox" lang="tr" dir="ltr">
-  <form method="dialog"><button style="float:right">Kapat</button></form>
+<dialog id="workspaceBox" lang="en" dir="ltr">
+  <form method="dialog"><button style="float:right">Close</button></form>
   <h2>Proje hafızası</h2><section id="workspaceBody"></section>
 </dialog>
 <canvas id="map"></canvas>

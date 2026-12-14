@@ -1,58 +1,5 @@
 # مِرصاد — MIRSAD
 
-## Shidori fork · Yerel proje hafızası
-
-Bu sürümü aşağıdaki kaynak koddan kurun. PyPI paketi, rozetler ve kayıt
-bağlantıları orijinal projeye aittir. Python 3.11 veya üstü gerekir.
-
-Windows PowerShell için örnek kurulum
-
-```powershell
-git clone https://github.com/Shidori5417/Mersad.git
-cd Mersad
-$env:MIRSAD_PROJECT = "Atlas"
-$env:MIRSAD_DB = "$HOME/mirsad.db"
-.\run_windows.bat
-```
-
-[Hafıza paneli](http://127.0.0.1:8765/) grafikteki **Hafıza** düğmesinden
-açılır. MCP adresi http://127.0.0.1:8765/mcp. Yerel stdio istemcileri için
-komut olarak sanal ortamın Python dosyasını, argüman olarak
-`-m mirsad.mcp_server` kullanın ve aynı ortam değişkenlerini geçin.
-
-- **Proje ayrımı** — Her ad, `MIRSAD_DB` yanında ayrı bir
-  `.projects` dizininde kendi SQLite dosyasını kullanır. Adlar büyük/küçük
-  harfe duyarlıdır. Ayar yoksa eski dosya açılır. Otomatik taşıma yapılmaz.
-  `@git` seçimi sunucunun çalışma dizinindeki en yakın Git köküne bağlıdır.
-  Başlatıcılar kendi dizinlerine geçtiğinden onlarla açık proje adı kullanın.
-- **Erişim** — `MIRSAD_ROLE` varsayılan olarak `owner`. `reader` yalnızca okur.
-  `writer` için `MIRSAD_AGENT` zorunludur ve istemcinin bildirdiği adın
-  yerine geçer. Yalnızca sahip takma ad ekleyebilir ve çelişki çözebilir.
-  Her rol için farklı süreç, HTTP portu ve `MIRSAD_TOKEN` kullanın.
-  Rol sınırları MCP araçları içindir. Dosya erişimini işletim sistemi yönetir.
-- **Arama** — `recall(query="Atlas database", subject="Atlas", limit=5)`
-  sadece Atlas’ın güncel bilgilerini getirir. Konu belirtilmeyen genel
-  arama aynı dosyadaki başka konuları da döndürebilir. MCP’de `compact`
-  varsayılan olarak açıktır. `subject_brief(subject="Atlas", compact=True)`
-  geçmişi sayıya, kararları kısa kayıtlara indirger. `remember_fact`
-  çağrısında 0–1 arasında `confidence` belirtilebilir. Bu değer yazanın beyanıdır.
-- **Anlamsal arama** — Sanal ortamda `python -m pip install ".[semantic]"`
-  çalıştırın. `MIRSAD_MODEL` değişkenine yerel Model2Vec model klasörünü verin.
-  `recall(query="automobile", semantic=True)` güncel kayıtları kosinüs
-  benzerliğine göre sıralar. Türkçe için Türkçeyi destekleyen bir model seçin.
-  Model pakete dahil değildir. Her sorguda adaylar tekrar hesaplanır.
-- **Şifreli yedek** — Aynı proje ve veritabanı ayarlarıyla aşağıdaki
-  komutları ayrı bir terminalde çalıştırın. Parola etkileşimli sorulur.
-  Geri yükleme yalnızca yeni dosyaya yapılır. Yedekleme bellekte çalışır,
-  aktif SQLite dosyası şifrelenmez.
-
-```powershell
-.\.venv\Scripts\python -m mirsad.cli backup atlas.mirsad-backup
-.\.venv\Scripts\python -m mirsad.cli --project AtlasRestore restore atlas.mirsad-backup
-```
-
-## Upstream documentation
-
 ![MIRSAD — one memory for every AI agent](assets/banner.svg)
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-E8C268.svg)
@@ -129,10 +76,32 @@ Install from PyPI: `pip install mirsad-mcp` — then point your MCP client
 at the `mirsad-mcp` command (stdio by default; set
 `MIRSAD_TRANSPORT=streamable-http` to serve HTTP instead).
 
+### Project memory and access controls
+
+- Set `MIRSAD_PROJECT` to a project name to use a separate SQLite file under
+  `<MIRSAD_DB>.projects/`. Set it to `@git` to use the Git root of the server's
+  working directory. Leave it unset to keep the existing database. No data
+  is moved. Use the same absolute database path and project for CLI and MCP.
+- Set `MIRSAD_ROLE` per server process. The default is `owner`. A `reader`
+  can only query memory. A `writer` requires a fixed `MIRSAD_AGENT` and
+  cannot add aliases or resolve conflicts. Use separate ports and tokens
+  for different HTTP roles. Only loopback supports token-free HTTP.
+- MCP recall defaults to compact results. Pass `compact=false` for the
+  full index hits. Use `subject="Atlas"` to restrict results to current
+  facts for Atlas. Compact subject briefs omit the full timeline.
+- For optional semantic ranking of current facts, install
+  `pip install ".[semantic]"`, set `MIRSAD_MODEL` to a local Model2Vec
+  directory and pass `semantic=true` to recall. Each query embeds its
+  candidates in memory, so this is best suited to small workspaces.
+- Run `python -m mirsad.cli --db memory.db backup snapshot.mirsad-backup`
+  and enter a passphrase. Restore to a new file with
+  `python -m mirsad.cli --db restored.db restore snapshot.mirsad-backup`.
+  Snapshots are encrypted in memory. The active SQLite file stays plaintext.
+
 ### Quickstart
 
 ```bash
-git clone https://github.com/Shidori5417/Mersad.git
+git clone https://github.com/amkkoussay/Mersad.git
 cd Mersad
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 MIRSAD_TRANSPORT=streamable-http MIRSAD_DB=~/mirsad.db .venv/bin/python -m mirsad.mcp_server
