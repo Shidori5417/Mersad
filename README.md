@@ -135,7 +135,7 @@ several independent agents write to.
 
 ```mermaid
 flowchart LR
-    A["AI agents<br/>Claude · ChatGPT · any MCP client"] -->|"remember_fact · record_decision"| S["MIRSAD MCP server<br/>13 tools"]
+    A["AI agents<br/>Claude · ChatGPT · any MCP client"] -->|"remember_fact · record_decision"| S["MIRSAD MCP server<br/>14 tools"]
     S --> F[("Bi-temporal facts<br/>invalidated, never deleted")]
     S --> D[("Decision units<br/>reason · evidence · rejected alternatives · outcome")]
     S --> E[("Episodes<br/>raw provenance")]
@@ -159,7 +159,9 @@ MIRSAD_DB=~/mirsad.db .venv/bin/python -m mirsad.mcp_server
 .venv/bin/python -m mirsad.cli --db ~/mirsad.db export
 ```
 
-الأدوات الثلاث عشرة عبر MCP: `remember_fact`، `current_fact`، `timeline`، `subject_brief`، `record_decision`، `record_outcome`، `add_alias`، `why`، `recall`، `open_conflicts`، `resolve_conflict`، `memory_stats`، `version_info`.
+الأدوات الأربع عشرة عبر MCP: `remember_fact`، `current_fact`، `timeline`، `subject_brief`، `record_decision`، `record_outcome`، `add_alias`، `why`، `recall`، `fact_provenance`، `open_conflicts`، `resolve_conflict`، `memory_stats`، `version_info`.
+
+يمكن استخدام `recall` مع `compact=true` لتقليل تكرار الحقائق ومصادرها؛ ويبقى العرض الكامل هو الافتراضي. استخدم `fact_provenance` مع معرّف الحقيقة لاسترجاع مصدرها عند الحاجة.
 
 ## خريطة الذاكرة الحية (النسخة المحلية)
 
