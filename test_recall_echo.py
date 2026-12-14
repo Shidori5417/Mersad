@@ -45,6 +45,40 @@ check("short query: no truncation flag", "query_truncated" not in res2)
 check("short query: still finds the fact",
       any("Northwind" in f.get("subject", "") for f in res2["facts"]))
 
+# Compact recall keeps one structured fact while dropping its indexed echo
+# and linked source. An unrelated raw record is still discoverable.
+sample = "glacier-station42"
+raw = f"{sample} report: the receiver is ready for inspection."
+primary = m.remember_fact(sample, "receiver", "ready", "agent-a",
+                          source_ref="field-notes/42", episode=raw)["fact_id"]
+m.add_episode("agent-b", f"{sample} has a separate weather log.")
+challenger = m.remember_fact(sample, "receiver", "offline", "agent-b")
+full = m.recall(sample)
+compact = m.recall(sample, compact=True)
+check("default and explicit full are identical", full == m.recall(sample, compact=False))
+check("compact retains the same single structured fact",
+      compact["facts"] == full["facts"]
+      and [f["id"] for f in compact["facts"]] == [primary])
+check("full contains the indexed fact and raw source",
+      any(h["kind"] == "fact" for h in full["text_hits"])
+      and any(h["body"] == raw for h in full["text_hits"]))
+check("compact omits the indexed fact and linked raw source",
+      all(h["kind"] != "fact" and h["body"] != raw for h in compact["text_hits"]))
+check("compact retains the unrelated episode",
+      any("separate weather log" in h["body"] for h in compact["text_hits"]))
+check("compact preserves conflict warnings",
+      bool(full.get("conflicts")) and compact.get("conflicts") == full["conflicts"])
+check("compact is smaller on the same query",
+      len(json.dumps(compact).encode("utf-8")) < len(json.dumps(full).encode("utf-8")))
+provenance = m.fact_provenance(primary)
+check("provenance returns the recorded source",
+      provenance is not None and provenance["source_ref"] == "field-notes/42"
+      and provenance["source_content"] == raw)
+check("unknown and pending IDs are not returned",
+      m.fact_provenance(-1) is None and m.fact_provenance(challenger["fact_id"]) is None)
+check("episode-only matches are still returned",
+      any(h["body"] == raw for h in m.recall("inspection", compact=True)["text_hits"]))
+
 print()
 if failures:
     print(f"{len(failures)} FAILURE(S): {failures}")
