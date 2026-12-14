@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Optional compact recall (`recall(..., compact=True)` in Python or `compact: true` over MCP) omits indexed copies and raw sources of facts already in the response. Unrelated hits and conflict warnings remain visible, and the default full response is unchanged.
+- Read-only `fact_provenance(fact_id=...)` returns one non-pending fact and its raw source when available. No database schema change.
+
 ## 0.3.4 — 2026-12-14
 
 ### Added
