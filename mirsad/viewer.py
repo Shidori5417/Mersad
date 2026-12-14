@@ -77,11 +77,11 @@ VIEWER_HTML = r"""<!DOCTYPE html>
     <span>الحقائق <b id="st-facts">–</b></span>
     <span>تعارضات <b id="st-conf">–</b></span>
   </div>
-  <button id="workspaceBtn" type="button">Hafıza</button>
+  <button id="workspaceBtn" type="button">Memory</button>
 </header>
 <dialog id="workspaceBox" lang="en" dir="ltr">
   <form method="dialog"><button style="float:right">Close</button></form>
-  <h2>Proje hafızası</h2><section id="workspaceBody"></section>
+  <h2>Project memory</h2><section id="workspaceBody"></section>
 </dialog>
 <canvas id="map"></canvas>
 <aside id="panel" class="hidden" dir="rtl"></aside>
@@ -97,7 +97,7 @@ const TOKEN = new URLSearchParams(location.search).get('token');
 const AUTH = TOKEN ? {headers:{'Authorization':'Bearer '+TOKEN}} : undefined;
 document.getElementById('workspaceBtn').onclick = async () => {
   const body = document.getElementById('workspaceBody');
-  body.textContent = 'Yükleniyor…';
+  body.textContent = 'Loading…';
   document.getElementById('workspaceBox').showModal();
   const line = (tag, text) => {
     const el = document.createElement(tag);
@@ -110,10 +110,10 @@ document.getElementById('workspaceBtn').onclick = async () => {
     const {project,role,agent,stats,conflicts} = await response.json();
     body.replaceChildren();
     line('h3', [project,role,agent].filter(Boolean).join(' · '));
-    line('p', stats.facts_current+' güncel bilgi · '+stats.decisions+' karar · '+stats.episodes+' kayıt');
-    line('h3', 'Açık çelişkiler ('+conflicts.length+')');
+    line('p', stats.facts_current+' current facts · '+stats.decisions+' decisions · '+stats.episodes+' episodes');
+    line('h3', 'Open conflicts ('+conflicts.length+')');
     for (const c of conflicts) line('article', '#'+c.id+' · '+c.subject+' / '+c.predicate+' — '+c.detail);
-  } catch { body.textContent = 'Proje bilgileri alınamadı.'; }
+  } catch { body.textContent = 'Unable to load project details.'; }
 };
 let W=0,H=0,DPR=1;
 function fit(){ DPR=Math.min(window.devicePixelRatio||1,2); W=window.innerWidth; H=window.innerHeight-58;
