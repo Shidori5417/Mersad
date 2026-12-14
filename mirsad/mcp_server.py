@@ -12,8 +12,11 @@ should come from the OAuth login, not from the caller — see README.
 
 from __future__ import annotations
 
+import hmac
 import os
+import sys
 from typing import Annotated
+from urllib.parse import parse_qs
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -30,12 +33,68 @@ from .viewer import VIEWER_HTML
 DB_PATH = os.environ.get("MIRSAD_DB", os.path.expanduser("~/mirsad.db"))
 m = Mirsad(DB_PATH)
 # Bind loopback by default: these tools read and write the user's whole
-# memory with no authentication layer, so listening on every interface
-# would hand the memory to anyone on the LAN who finds the port. The
-# hosted edition is the one built for remote access (behind its token).
-# Set MIRSAD_HOST=0.0.0.0 only behind your own auth/reverse proxy.
-mcp = FastMCP("mirsad", host=os.environ.get("MIRSAD_HOST", "127.0.0.1"),
+# memory, so listening on every interface would hand the memory to
+# anyone on the LAN who finds the port. Set MIRSAD_HOST=0.0.0.0 only
+# behind your own auth/reverse proxy — or set MIRSAD_TOKEN (below).
+_HOST = os.environ.get("MIRSAD_HOST", "127.0.0.1")
+mcp = FastMCP("mirsad", host=_HOST,
               port=int(os.environ.get("MIRSAD_PORT", "8765")))
+
+# Optional bearer-token auth for the HTTP transport. Unset (the
+# local-first default) = no auth, exactly as before. Set MIRSAD_TOKEN
+# and every HTTP request — MCP endpoint, viewer, /graph — must carry
+# `Authorization: Bearer <token>` (the viewer page may pass ?token=
+# instead, since a browser address bar cannot set headers; its
+# fetches then forward it as a header). This is the built-in version
+# of the "put your own authentication in front" SECURITY.md asks for
+# when HTTP leaves loopback. stdio is unaffected: whoever can spawn
+# the process already owns the database file.
+_TOKEN = os.environ.get("MIRSAD_TOKEN") or None
+_LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def _token_ok(headers: dict, query_string: bytes = b"") -> bool:
+    """Constant-time check of a request against MIRSAD_TOKEN.
+    No token configured = open (local-first default)."""
+    if not _TOKEN:
+        return True
+    auth = headers.get(b"authorization", b"").decode("latin-1")
+    presented = auth[7:] if auth.lower().startswith("bearer ") else ""
+    if not presented and query_string:
+        presented = parse_qs(
+            query_string.decode("latin-1")).get("token", [""])[0]
+    return bool(presented) and hmac.compare_digest(presented, _TOKEN)
+
+
+class BearerTokenMiddleware:
+    """Pure-ASGI gate: 401 for any HTTP request without the token."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and not _token_ok(
+                dict(scope.get("headers") or []),
+                scope.get("query_string", b"")):
+            body = b'{"error": "unauthorized"}'
+            await send({"type": "http.response.start", "status": 401,
+                        "headers": [
+                            (b"content-type", b"application/json"),
+                            (b"content-length",
+                             str(len(body)).encode()),
+                            (b"www-authenticate", b"Bearer")]})
+            await send({"type": "http.response.body", "body": body})
+            return
+        await self.app(scope, receive, send)
+
+
+def _warn_if_exposed(host: str) -> None:
+    if host not in _LOOPBACK and not _TOKEN:
+        print("WARNING: MIRSAD HTTP is binding "
+              f"{host} with no MIRSAD_TOKEN set — anyone who can reach "
+              "this port can read and write the whole memory. Set "
+              "MIRSAD_TOKEN or bind loopback behind your own auth.",
+              file=sys.stderr)
 
 # Tool annotations, declared honestly per handler behaviour so hosts can
 # warn users accurately (and directories that require them accept the
@@ -412,8 +471,20 @@ def main(transport: str | None = None) -> None:
 
     Defaults to stdio: that is how MCP clients spawn an installed
     server. Set MIRSAD_TRANSPORT=streamable-http to serve HTTP."""
-    mcp.run(transport=transport
-            or os.environ.get("MIRSAD_TRANSPORT") or "stdio")
+    transport = transport or os.environ.get("MIRSAD_TRANSPORT") or "stdio"
+    if transport in ("streamable-http", "sse"):
+        # Serve the app ourselves so the token gate wraps every route
+        # (MCP endpoint, viewer, /graph) identically.
+        import uvicorn
+
+        _warn_if_exposed(_HOST)
+        app = (mcp.streamable_http_app()
+               if transport == "streamable-http" else mcp.sse_app())
+        uvicorn.run(BearerTokenMiddleware(app), host=_HOST,
+                    port=mcp.settings.port,
+                    log_level=mcp.settings.log_level.lower())
+    else:
+        mcp.run(transport=transport)
 
 
 if __name__ == "__main__":

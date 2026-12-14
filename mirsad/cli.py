@@ -42,6 +42,21 @@ def main() -> None:
     sub.add_parser("stats")
     sub.add_parser("export")
 
+    # Owner-only true delete. Deliberately NOT an MCP tool: agents can
+    # never delete memory; only someone with local shell access can,
+    # and only with an explicit --yes (dry-run counts otherwise).
+    pg = sub.add_parser(
+        "purge",
+        help="permanently delete records matching terms (owner only; "
+             "dry-run unless --yes)")
+    pg.add_argument("--term", action="append", default=[],
+                    help="substring to match (repeatable)")
+    pg.add_argument("--fact", action="append", default=[],
+                    metavar="Subject:predicate",
+                    help="exact fact to delete (repeatable)")
+    pg.add_argument("--yes", action="store_true",
+                    help="actually delete (default: dry-run, counts only)")
+
     args = p.parse_args()
     m = Mirsad(args.db)
 
@@ -62,6 +77,19 @@ def main() -> None:
     elif args.cmd == "export":
         print(m.export_markdown())
         return
+    elif args.cmd == "purge":
+        exact = []
+        for spec in args.fact:
+            subject, sep, predicate = spec.rpartition(":")
+            if not sep or not subject or not predicate:
+                p.error(f"--fact expects Subject:predicate, got {spec!r}")
+            exact.append((subject, predicate))
+        if not args.term and not exact:
+            p.error("purge needs at least one --term or --fact")
+        out = m.purge_matching(args.term, exact, dry_run=not args.yes)
+        if not args.yes:
+            out["note"] = ("dry-run: nothing deleted; "
+                           "re-run with --yes to purge")
     print(json.dumps(out, ensure_ascii=False, indent=2))
 
 

@@ -78,6 +78,11 @@ VIEWER_HTML = r"""<!DOCTYPE html>
 <script>
 "use strict";
 const cv = document.getElementById('map'), ctx = cv.getContext('2d');
+// When the server runs with MIRSAD_TOKEN, the page is opened as
+// /?token=... (an address bar cannot set headers); forward it as a
+// Bearer header on every data fetch.
+const TOKEN = new URLSearchParams(location.search).get('token');
+const AUTH = TOKEN ? {headers:{'Authorization':'Bearer '+TOKEN}} : undefined;
 let W=0,H=0,DPR=1;
 function fit(){ DPR=Math.min(window.devicePixelRatio||1,2); W=window.innerWidth; H=window.innerHeight-58;
   cv.width=W*DPR; cv.height=H*DPR; cv.style.width=W+'px'; cv.style.height=H+'px'; }
@@ -97,7 +102,7 @@ function place(n, near){
 
 async function refresh(){
   try{
-    const r = await fetch(version >= 0 ? '/graph?v=' + version : '/graph');
+    const r = await fetch(version >= 0 ? '/graph?v=' + version : '/graph', AUTH);
     if(!r.ok) return;
     const g = await r.json();
     if(g.unchanged || (g.version === version && version !== -1)) return;
@@ -212,7 +217,7 @@ async function selectNode(id){
     return;
   }
   try{
-    const r = await fetch('/graph/node/' + encodeURIComponent(id));
+    const r = await fetch('/graph/node/' + encodeURIComponent(id), AUTH);
     if(!r.ok) return;
     details[id] = await r.json();
     if(selected===id) showStory(id);
